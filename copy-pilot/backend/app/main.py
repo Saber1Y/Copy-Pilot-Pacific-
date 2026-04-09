@@ -1,16 +1,20 @@
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from typing import List, Optional
-from datetime import datetime
+from typing import Optional
 
+from app.api.schemas import (
+    CreateTraderRequest,
+    CreateUserRequest,
+    FollowTraderRequest,
+    UnfollowTraderRequest,
+    UpdateUserSettingsRequest,
+)
 from app.core.config import settings
 from app.core.database import engine, get_db, Base
-from app.models.models import User, Trader, Follower, Position, Event, TraderScore
-from app.services.pacifica import pacifica_client
+from app.models.models import Event, Follower, Position, RiskMode, Trader, TraderScore, User
 from app.services.scoring import trader_scoring
 from app.services.risk_engine import risk_engine
-from app.services.copy_engine import copy_engine
 
 Base.metadata.create_all(bind=engine)
 
@@ -23,6 +27,111 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def risk_mode_value(risk_mode) -> Optional[str]:
+    if isinstance(risk_mode, RiskMode):
+        return risk_mode.value
+    return risk_mode
+
+
+def get_latest_trader_score(db: Session, trader_id: int) -> Optional[TraderScore]:
+    return (
+        db.query(TraderScore)
+        .filter(TraderScore.trader_id == trader_id)
+        .order_by(TraderScore.calculated_at.desc())
+        .first()
+    )
+
+
+def serialize_position(position: Position) -> dict:
+    return {
+        "id": position.id,
+        "symbol": position.symbol,
+        "side": position.side,
+        "size": position.size,
+        "entry_price": position.entry_price,
+        "current_price": position.current_price,
+        "leverage": position.leverage,
+        "pnl": position.pnl,
+        "pnl_pct": position.pnl_pct,
+        "stop_loss": position.stop_loss,
+        "take_profit": position.take_profit,
+        "copied_from_trader_id": position.copied_from_trader_id,
+        "original_size": position.original_size,
+        "original_leverage": position.original_leverage,
+        "opened_at": position.opened_at.isoformat() if position.opened_at else None,
+        "closed_at": position.closed_at.isoformat() if position.closed_at else None,
+        "status": position.status,
+    }
+
+
+def serialize_user(
+    user: User,
+    positions: Optional[list[Position]] = None,
+    following_count: Optional[int] = None,
+) -> dict:
+    payload = {
+        "id": user.id,
+        "address": user.address,
+        "equity": user.equity,
+        "risk_mode": user.risk_mode,
+        "max_leverage": user.max_leverage,
+        "max_position_pct": user.max_position_pct,
+        "max_daily_loss_pct": user.max_daily_loss_pct,
+        "auto_tp_sl": user.auto_tp_sl,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+    }
+
+    if positions is not None:
+        payload["positions"] = [serialize_position(position) for position in positions]
+    if following_count is not None:
+        payload["following_count"] = following_count
+
+    return payload
+
+
+def serialize_trader(
+    trader: Trader,
+    score: Optional[TraderScore] = None,
+    followers_count: Optional[int] = None,
+) -> dict:
+    payload = {
+        "id": trader.id,
+        "address": trader.address,
+        "name": trader.name,
+        "total_trades": trader.total_trades,
+        "win_rate": trader.win_rate,
+        "total_pnl": trader.total_pnl,
+        "max_drawdown": trader.max_drawdown,
+        "avg_leverage": trader.avg_leverage,
+        "score": score.total_score if score else 0,
+        "risk_level": score.risk_level if score else "unknown",
+        "trading_style": score.trading_style if score else "unknown",
+        "last_active": trader.last_active.isoformat() if trader.last_active else None,
+        "created_at": trader.created_at.isoformat() if trader.created_at else None,
+    }
+
+    if followers_count is not None:
+        payload["followers_count"] = followers_count
+
+    return payload
+
+
+def serialize_following(
+    follower: Follower, trader: Trader, score: Optional[TraderScore] = None
+) -> dict:
+    return {
+        "trader_id": trader.id,
+        "trader_name": trader.name,
+        "trader_address": trader.address,
+        "allocation_pct": follower.allocation_pct,
+        "max_leverage": follower.max_leverage,
+        "max_position_pct": follower.max_position_pct,
+        "risk_mode": follower.risk_mode,
+        "score": score.total_score if score else 0,
+        "is_active": follower.is_active,
+    }
 
 
 @app.get("/")
@@ -40,42 +149,24 @@ async def get_traders(db: Session = Depends(get_db)):
     traders = db.query(Trader).all()
     result = []
     for trader in traders:
-        score = (
-            db.query(TraderScore)
-            .filter(TraderScore.trader_id == trader.id)
-            .order_by(TraderScore.calculated_at.desc())
-            .first()
-        )
-        result.append(
-            {
-                "id": trader.id,
-                "address": trader.address,
-                "name": trader.name,
-                "total_trades": trader.total_trades,
-                "win_rate": trader.win_rate,
-                "total_pnl": trader.total_pnl,
-                "score": score.total_score if score else 0,
-                "risk_level": score.risk_level if score else "unknown",
-                "trading_style": score.trading_style if score else "unknown",
-                "last_active": trader.last_active.isoformat()
-                if trader.last_active
-                else None,
-            }
-        )
+        score = get_latest_trader_score(db, trader.id)
+        result.append(serialize_trader(trader, score=score))
     return {"traders": sorted(result, key=lambda x: x["score"], reverse=True)}
 
 
 @app.post("/api/v1/traders")
-async def create_trader(address: str, name: str, db: Session = Depends(get_db)):
-    existing = db.query(Trader).filter(Trader.address == address).first()
+async def create_trader(
+    payload: CreateTraderRequest, db: Session = Depends(get_db)
+):
+    existing = db.query(Trader).filter(Trader.address == payload.address).first()
     if existing:
-        return {"trader": existing, "message": "Trader already exists"}
+        return {"trader": serialize_trader(existing), "message": "Trader already exists"}
 
-    trader = Trader(address=address, name=name)
+    trader = Trader(address=payload.address, name=payload.name)
     db.add(trader)
     db.commit()
     db.refresh(trader)
-    return {"trader": trader, "message": "Trader created"}
+    return {"trader": serialize_trader(trader), "message": "Trader created"}
 
 
 @app.get("/api/v1/traders/{trader_id}")
@@ -84,12 +175,7 @@ async def get_trader(trader_id: int, db: Session = Depends(get_db)):
     if not trader:
         raise HTTPException(status_code=404, detail="Trader not found")
 
-    scores = (
-        db.query(TraderScore)
-        .filter(TraderScore.trader_id == trader_id)
-        .order_by(TraderScore.calculated_at.desc())
-        .first()
-    )
+    scores = get_latest_trader_score(db, trader_id)
 
     followers_count = (
         db.query(Follower)
@@ -97,21 +183,7 @@ async def get_trader(trader_id: int, db: Session = Depends(get_db)):
         .count()
     )
 
-    return {
-        "id": trader.id,
-        "address": trader.address,
-        "name": trader.name,
-        "total_trades": trader.total_trades,
-        "win_rate": trader.win_rate,
-        "total_pnl": trader.total_pnl,
-        "max_drawdown": trader.max_drawdown,
-        "avg_leverage": trader.avg_leverage,
-        "score": scores.total_score if scores else 0,
-        "risk_level": scores.risk_level if scores else "unknown",
-        "trading_style": scores.trading_style if scores else "unknown",
-        "followers_count": followers_count,
-        "last_active": trader.last_active.isoformat() if trader.last_active else None,
-    }
+    return serialize_trader(trader, score=scores, followers_count=followers_count)
 
 
 @app.post("/api/v1/traders/{trader_id}/score")
@@ -119,6 +191,15 @@ async def score_trader(trader_id: int, db: Session = Depends(get_db)):
     trader = db.query(Trader).filter(Trader.id == trader_id).first()
     if not trader:
         raise HTTPException(status_code=404, detail="Trader not found")
+
+    fresh_metrics = await trader_scoring.score_trader_from_api(trader.address)
+    if "error" not in fresh_metrics:
+        trader.total_trades = fresh_metrics["total_trades"]
+        trader.win_rate = fresh_metrics["win_rate"]
+        trader.total_pnl = fresh_metrics["total_pnl"]
+        trader.max_drawdown = fresh_metrics["max_drawdown"]
+        trader.avg_leverage = fresh_metrics["avg_leverage"]
+        trader.consistency_score = fresh_metrics["consistency"]
 
     scores = trader_scoring.calculate_trader_score(trader)
 
@@ -135,8 +216,9 @@ async def score_trader(trader_id: int, db: Session = Depends(get_db)):
     )
     db.add(trader_score)
     db.commit()
+    db.refresh(trader_score)
 
-    return {"scores": scores}
+    return {"scores": scores, "trader": serialize_trader(trader, score=trader_score)}
 
 
 @app.get("/api/v1/users/{address}")
@@ -158,146 +240,133 @@ async def get_user(address: str, db: Session = Depends(get_db)):
     )
 
     return {
-        "id": user.id,
-        "address": user.address,
-        "equity": user.equity,
-        "risk_mode": user.risk_mode,
-        "max_leverage": user.max_leverage,
-        "max_position_pct": user.max_position_pct,
-        "max_daily_loss_pct": user.max_daily_loss_pct,
-        "auto_tp_sl": user.auto_tp_sl,
-        "positions": [
-            {
-                "id": p.id,
-                "symbol": p.symbol,
-                "side": p.side,
-                "size": p.size,
-                "entry_price": p.entry_price,
-                "current_price": p.current_price,
-                "leverage": p.leverage,
-                "pnl": p.pnl,
-                "pnl_pct": p.pnl_pct,
-                "stop_loss": p.stop_loss,
-                "take_profit": p.take_profit,
-                "copied_from": p.copied_from_trader_id,
-            }
-            for p in positions
-        ],
-        "following_count": len(following),
+        **serialize_user(user, positions=positions, following_count=len(following)),
     }
 
 
 @app.post("/api/v1/users")
 async def create_user(
-    address: str,
-    equity: float = 1000.0,
-    risk_mode: str = "balanced",
+    payload: CreateUserRequest,
     db: Session = Depends(get_db),
 ):
-    existing = db.query(User).filter(User.address == address).first()
+    existing = db.query(User).filter(User.address == payload.address).first()
     if existing:
-        return {"user": existing, "message": "User already exists"}
+        return {"user": serialize_user(existing), "message": "User already exists"}
+
+    risk_mode = risk_mode_value(payload.risk_mode)
 
     user = User(
-        address=address,
-        equity=equity,
+        address=payload.address,
+        equity=payload.equity,
         risk_mode=risk_mode,
-        max_leverage=risk_engine.MAX_LEVERAGE.get(risk_mode, 3.0),
-        max_position_pct=0.1 if risk_mode == "safe" else 0.2,
-        max_daily_loss_pct=0.03 if risk_mode == "safe" else 0.05,
+        max_leverage=risk_engine.resolve_max_leverage(risk_mode),
+        max_position_pct=risk_engine.resolve_max_position_pct(risk_mode),
+        max_daily_loss_pct=risk_engine.resolve_max_daily_loss_pct(risk_mode),
     )
     db.add(user)
     db.commit()
     db.refresh(user)
-    return {"user": user, "message": "User created"}
+    return {"user": serialize_user(user), "message": "User created"}
 
 
 @app.put("/api/v1/users/{address}/settings")
 async def update_user_settings(
     address: str,
-    risk_mode: Optional[str] = None,
-    max_leverage: Optional[float] = None,
-    max_position_pct: Optional[float] = None,
-    max_daily_loss_pct: Optional[float] = None,
-    auto_tp_sl: Optional[bool] = None,
+    payload: UpdateUserSettingsRequest,
     db: Session = Depends(get_db),
 ):
     user = db.query(User).filter(User.address == address).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
+    risk_mode = risk_mode_value(payload.risk_mode)
     if risk_mode is not None:
         user.risk_mode = risk_mode
-        user.max_leverage = risk_engine.MAX_LEVERAGE.get(risk_mode, 3.0)
-    if max_leverage is not None:
-        user.max_leverage = max_leverage
-    if max_position_pct is not None:
-        user.max_position_pct = max_position_pct
-    if max_daily_loss_pct is not None:
-        user.max_daily_loss_pct = max_daily_loss_pct
-    if auto_tp_sl is not None:
-        user.auto_tp_sl = auto_tp_sl
+        if payload.max_leverage is None:
+            user.max_leverage = risk_engine.resolve_max_leverage(risk_mode)
+        if payload.max_position_pct is None:
+            user.max_position_pct = risk_engine.resolve_max_position_pct(risk_mode)
+        if payload.max_daily_loss_pct is None:
+            user.max_daily_loss_pct = risk_engine.resolve_max_daily_loss_pct(risk_mode)
+
+    if payload.max_leverage is not None:
+        user.max_leverage = payload.max_leverage
+    if payload.max_position_pct is not None:
+        user.max_position_pct = payload.max_position_pct
+    if payload.max_daily_loss_pct is not None:
+        user.max_daily_loss_pct = payload.max_daily_loss_pct
+    if payload.auto_tp_sl is not None:
+        user.auto_tp_sl = payload.auto_tp_sl
 
     db.commit()
     db.refresh(user)
-    return {"user": user, "message": "Settings updated"}
+    return {"user": serialize_user(user), "message": "Settings updated"}
 
 
 @app.post("/api/v1/follow")
 async def follow_trader(
-    user_address: str,
-    trader_id: int,
-    allocation_pct: float = 0.2,
-    max_leverage: Optional[float] = None,
-    max_position_pct: Optional[float] = None,
-    risk_mode: Optional[str] = None,
+    payload: FollowTraderRequest,
     db: Session = Depends(get_db),
 ):
-    user = db.query(User).filter(User.address == user_address).first()
+    user = db.query(User).filter(User.address == payload.user_address).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
-    trader = db.query(Trader).filter(Trader.id == trader_id).first()
+    trader = db.query(Trader).filter(Trader.id == payload.trader_id).first()
     if not trader:
         raise HTTPException(status_code=404, detail="Trader not found")
 
+    score = get_latest_trader_score(db, trader.id)
+    follow_risk_mode = risk_mode_value(payload.risk_mode) or user.risk_mode
+
     existing = (
         db.query(Follower)
-        .filter(Follower.user_id == user.id, Follower.trader_id == trader_id)
+        .filter(Follower.user_id == user.id, Follower.trader_id == payload.trader_id)
         .first()
     )
 
     if existing:
         existing.is_active = True
-        existing.allocation_pct = allocation_pct
+        existing.allocation_pct = payload.allocation_pct
+        existing.max_leverage = payload.max_leverage or user.max_leverage
+        existing.max_position_pct = payload.max_position_pct or user.max_position_pct
+        existing.risk_mode = follow_risk_mode
         db.commit()
-        return {"message": "Already following, updated settings"}
+        db.refresh(existing)
+        return {
+            "message": "Already following, updated settings",
+            "following": serialize_following(existing, trader, score=score),
+        }
 
     follower = Follower(
         user_id=user.id,
-        trader_id=trader_id,
-        allocation_pct=allocation_pct,
-        max_leverage=max_leverage or user.max_leverage,
-        max_position_pct=max_position_pct or user.max_position_pct,
-        risk_mode=risk_mode or user.risk_mode,
+        trader_id=payload.trader_id,
+        allocation_pct=payload.allocation_pct,
+        max_leverage=payload.max_leverage or user.max_leverage,
+        max_position_pct=payload.max_position_pct or user.max_position_pct,
+        risk_mode=follow_risk_mode,
     )
     db.add(follower)
     db.commit()
+    db.refresh(follower)
 
-    return {"message": f"Now following {trader.name}"}
+    return {
+        "message": f"Now following {trader.name}",
+        "following": serialize_following(follower, trader, score=score),
+    }
 
 
 @app.delete("/api/v1/follow")
 async def unfollow_trader(
-    user_address: str, trader_id: int, db: Session = Depends(get_db)
+    payload: UnfollowTraderRequest, db: Session = Depends(get_db)
 ):
-    user = db.query(User).filter(User.address == user_address).first()
+    user = db.query(User).filter(User.address == payload.user_address).first()
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
 
     follower = (
         db.query(Follower)
-        .filter(Follower.user_id == user.id, Follower.trader_id == trader_id)
+        .filter(Follower.user_id == user.id, Follower.trader_id == payload.trader_id)
         .first()
     )
 
@@ -324,24 +393,8 @@ async def get_following(user_address: str, db: Session = Depends(get_db)):
     result = []
     for f in following:
         trader = db.query(Trader).filter(Trader.id == f.trader_id).first()
-        score = (
-            db.query(TraderScore)
-            .filter(TraderScore.trader_id == trader.id)
-            .order_by(TraderScore.calculated_at.desc())
-            .first()
-        )
-
-        result.append(
-            {
-                "trader_id": trader.id,
-                "trader_name": trader.name,
-                "trader_address": trader.address,
-                "allocation_pct": f.allocation_pct,
-                "max_leverage": f.max_leverage,
-                "risk_mode": f.risk_mode,
-                "score": score.total_score if score else 0,
-            }
-        )
+        score = get_latest_trader_score(db, trader.id)
+        result.append(serialize_following(f, trader, score=score))
 
     return {"following": result}
 
@@ -359,26 +412,7 @@ async def get_positions(user_address: str, db: Session = Depends(get_db)):
     )
 
     return {
-        "positions": [
-            {
-                "id": p.id,
-                "symbol": p.symbol,
-                "side": p.side,
-                "size": p.size,
-                "entry_price": p.entry_price,
-                "current_price": p.current_price,
-                "leverage": p.leverage,
-                "pnl": p.pnl,
-                "pnl_pct": p.pnl_pct,
-                "stop_loss": p.stop_loss,
-                "take_profit": p.take_profit,
-                "copied_from_trader_id": p.copied_from_trader_id,
-                "original_size": p.original_size,
-                "original_leverage": p.original_leverage,
-                "opened_at": p.opened_at.isoformat() if p.opened_at else None,
-            }
-            for p in positions
-        ]
+        "positions": [serialize_position(position) for position in positions]
     }
 
 
@@ -402,6 +436,7 @@ async def get_events(user_address: str, limit: int = 50, db: Session = Depends(g
                 "id": e.id,
                 "type": e.event_type,
                 "message": e.message,
+                "metadata": e.event_metadata,
                 "created_at": e.created_at.isoformat() if e.created_at else None,
             }
             for e in events
@@ -415,30 +450,41 @@ async def simulate_copy(
     whale_position_size: float,
     whale_leverage: float,
     whale_equity: float = 50000.0,
-    risk_mode: str = "safe",
+    allocation_pct: float = 0.2,
+    risk_mode: RiskMode = RiskMode.SAFE,
 ):
-    user = User(equity=follower_equity, risk_mode=risk_mode)
+    resolved_risk_mode = risk_mode_value(risk_mode)
+    user = User(
+        equity=follower_equity,
+        risk_mode=resolved_risk_mode,
+        max_leverage=risk_engine.resolve_max_leverage(resolved_risk_mode),
+        max_position_pct=risk_engine.resolve_max_position_pct(resolved_risk_mode),
+        max_daily_loss_pct=risk_engine.resolve_max_daily_loss_pct(resolved_risk_mode),
+    )
 
     result = risk_engine.calculate_position_size(
         follower=user,
         trader_position_size=whale_position_size,
         trader_equity=whale_equity,
         whale_leverage=whale_leverage,
+        allocation_pct=allocation_pct,
+        risk_mode=resolved_risk_mode,
     )
 
     entry_price = 50000.0
     result["stop_loss"] = risk_engine.calculate_stop_loss(
-        entry_price=entry_price, side="long", risk_mode=risk_mode
+        entry_price=entry_price, side="long", risk_mode=resolved_risk_mode
     )
     result["take_profit"] = risk_engine.calculate_take_profit(
-        entry_price=entry_price, side="long", risk_mode=risk_mode
+        entry_price=entry_price, side="long", risk_mode=resolved_risk_mode
     )
 
     return {
         "follower_equity": follower_equity,
         "whale_position_size": whale_position_size,
         "whale_leverage": whale_leverage,
-        "risk_mode": risk_mode,
+        "allocation_pct": allocation_pct,
+        "risk_mode": resolved_risk_mode,
         "result": result,
     }
 
