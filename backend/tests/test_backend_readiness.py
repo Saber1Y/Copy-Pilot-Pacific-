@@ -248,6 +248,49 @@ class BackendReadinessTests(unittest.TestCase):
         self.assertGreaterEqual(len(price_response.json()["updates"]), 1)
         self.assertEqual(len(price_response.json()["positions"]), 0)
 
+    def test_demo_bootstrap_creates_ready_workspace_without_duplicate_positions(self):
+        bootstrap_response = self.client.post(
+            "/api/v1/demo/bootstrap",
+            json={
+                "user_address": "0xdemo-bootstrap-user",
+                "create_user": True,
+                "allocation_pct": 0.2,
+                "max_leverage": 3,
+                "max_position_pct": 0.1,
+                "risk_mode": "balanced",
+                "create_trade": True,
+            },
+        )
+
+        self.assertEqual(bootstrap_response.status_code, 200)
+        payload = bootstrap_response.json()
+
+        self.assertEqual(payload["message"], "Demo workspace ready")
+        self.assertEqual(payload["user"]["address"], "0xdemo-bootstrap-user")
+        self.assertEqual(len(payload["following"]), 1)
+        self.assertEqual(len(payload["positions"]), 1)
+        self.assertEqual(payload["positions"][0]["status"], "open")
+        self.assertIsNotNone(payload["trade_result"])
+
+        second_bootstrap_response = self.client.post(
+            "/api/v1/demo/bootstrap",
+            json={
+                "user_address": "0xdemo-bootstrap-user",
+                "create_user": True,
+                "allocation_pct": 0.2,
+                "max_leverage": 3,
+                "max_position_pct": 0.1,
+                "risk_mode": "balanced",
+                "create_trade": True,
+            },
+        )
+
+        self.assertEqual(second_bootstrap_response.status_code, 200)
+        second_payload = second_bootstrap_response.json()
+
+        self.assertEqual(len(second_payload["positions"]), 1)
+        self.assertIsNone(second_payload["trade_result"])
+
 
 if __name__ == "__main__":
     unittest.main()
