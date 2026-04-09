@@ -10,6 +10,7 @@ import {
 
 import {
   API_BASE_URL,
+  bootstrapDemoEnvironment,
   createUser,
   followTrader,
   getEvents,
@@ -390,6 +391,49 @@ export function CopyPilotDashboard() {
     );
   }
 
+  async function handleBootstrapDemoWorkspace() {
+    const normalizedAddress = normalizeAddress(
+      demoSeedForm.userAddress || createUserForm.address || defaultUserAddress,
+    );
+
+    const result = await bootstrapDemoEnvironment({
+      user_address: normalizedAddress,
+      create_user: true,
+      allocation_pct: Number(followForm.allocationPct),
+      max_leverage: Number(followForm.maxLeverage),
+      max_position_pct: Number(followForm.maxPositionPct),
+      risk_mode: followForm.riskMode,
+      create_trade: true,
+    });
+
+    await refreshTraders();
+
+    setCreateUserForm((current) => ({
+      ...current,
+      address: normalizedAddress,
+    }));
+    setWorkspaceAddress(normalizedAddress);
+    setDemoSeedForm((current) => ({
+      ...current,
+      userAddress: normalizedAddress,
+      createUser: true,
+    }));
+    setFollowForm((current) => ({
+      ...current,
+      traderId: String(result.selected_trader.id),
+    }));
+    setDemoTradeForm((current) => ({
+      ...current,
+      traderId: String(result.selected_trader.id),
+    }));
+
+    await hydrateWorkspace(result.user.address);
+    setFeedback(
+      "success",
+      "Instant demo workspace is ready with a live follow, copied position, and activity feed.",
+    );
+  }
+
   async function handleTriggerDemoTrade() {
     if (!demoTradeForm.traderId) {
       setFeedback("error", "Seed demo traders before triggering a demo trade.");
@@ -541,6 +585,37 @@ export function CopyPilotDashboard() {
           title="Seed the environment and drive live test flows"
           description="Use these controls to populate traders, create a demo workspace, trigger copied trades, and move market prices so positions and events update in real time."
         >
+          <div className="mb-6 flex flex-col gap-4 rounded-[1.75rem] border border-cyan-200/70 bg-cyan-50/80 p-5 lg:flex-row lg:items-center lg:justify-between">
+            <div className="max-w-2xl">
+              <h3 className="text-base font-semibold text-slate-950">
+                Need the fastest test path?
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                Launch an instant demo workspace to seed traders, create the
+                workspace, follow the strongest ranked trader, and open a copied
+                BTC-PERP position in one step.
+              </p>
+            </div>
+            <button
+              className="rounded-full bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+              onClick={() =>
+                startTransition(() => {
+                  void handleBootstrapDemoWorkspace().catch((error: unknown) => {
+                    setFeedback(
+                      "error",
+                      error instanceof Error
+                        ? error.message
+                        : "Could not launch the instant demo workspace.",
+                    );
+                  });
+                })
+              }
+              type="button"
+            >
+              Launch instant demo
+            </button>
+          </div>
+
           <div className="grid gap-6 xl:grid-cols-3">
             <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-4">
               <h3 className="text-base font-semibold text-slate-950">
