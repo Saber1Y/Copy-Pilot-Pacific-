@@ -203,7 +203,7 @@ class DemoService:
         )
         positions = (
             db.query(Position)
-            .filter(Position.user_id == user.id)
+            .filter(Position.user_id == user.id, Position.status == "open")
             .order_by(Position.opened_at.desc())
             .all()
         )
