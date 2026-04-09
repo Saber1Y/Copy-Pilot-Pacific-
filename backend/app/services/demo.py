@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.orm import Session
 
-from app.models.models import Position, Trader, TraderScore, User
+from app.models.models import Event, Follower, Position, Trader, TraderScore, User
 from app.services.copy_engine import copy_engine
 from app.services.risk_engine import risk_engine
 from app.services.scoring import trader_scoring
@@ -116,6 +116,116 @@ class DemoService:
         db.commit()
         db.refresh(trader_score)
         return trader_score
+
+    async def bootstrap_demo_workspace(
+        self,
+        db: Session,
+        user_address: str,
+        create_user: bool = True,
+        trader_id: Optional[int] = None,
+        allocation_pct: float = 0.2,
+        max_leverage: float = 3.0,
+        max_position_pct: float = 0.1,
+        risk_mode: str = "balanced",
+        create_trade: bool = True,
+    ) -> dict[str, Any]:
+        seeded = self.seed_demo_data(
+            db,
+            user_address=user_address,
+            create_user=create_user,
+        )
+        user = db.query(User).filter(User.address == user_address).first()
+        if user is None:
+            raise ValueError("User not found")
+
+        selected_trader = None
+        if trader_id is not None:
+            selected_trader = db.query(Trader).filter(Trader.id == trader_id).first()
+        if selected_trader is None:
+            selected_trader = max(
+                seeded["traders"],
+                key=lambda trader: seeded["scores"][trader.id].total_score,
+            )
+
+        follower = (
+            db.query(Follower)
+            .filter(
+                Follower.user_id == user.id,
+                Follower.trader_id == selected_trader.id,
+            )
+            .first()
+        )
+        if follower is None:
+            follower = Follower(
+                user_id=user.id,
+                trader_id=selected_trader.id,
+                allocation_pct=allocation_pct,
+                max_leverage=max_leverage,
+                max_position_pct=max_position_pct,
+                risk_mode=risk_mode,
+                is_active=True,
+            )
+            db.add(follower)
+        else:
+            follower.is_active = True
+            follower.allocation_pct = allocation_pct
+            follower.max_leverage = max_leverage
+            follower.max_position_pct = max_position_pct
+            follower.risk_mode = risk_mode
+
+        db.commit()
+        db.refresh(follower)
+
+        trade_result = None
+        open_positions = (
+            db.query(Position)
+            .filter(Position.user_id == user.id, Position.status == "open")
+            .count()
+        )
+        if create_trade and open_positions == 0:
+            trade_result = await self.process_demo_trade(
+                db,
+                selected_trader,
+                {
+                    "symbol": "BTC-PERP",
+                    "side": "long",
+                    "size": 10000.0,
+                    "leverage": 8.0,
+                    "entry_price": 50000.0,
+                    "trader_equity": 100000.0,
+                },
+            )
+
+        following = (
+            db.query(Follower)
+            .filter(Follower.user_id == user.id, Follower.is_active == True)
+            .all()
+        )
+        positions = (
+            db.query(Position)
+            .filter(Position.user_id == user.id)
+            .order_by(Position.opened_at.desc())
+            .all()
+        )
+        events = (
+            db.query(Event)
+            .filter(Event.user_id == user.id)
+            .order_by(Event.created_at.desc())
+            .limit(20)
+            .all()
+        )
+
+        return {
+            "seeded": seeded,
+            "user": user,
+            "selected_trader": selected_trader,
+            "selected_trader_score": seeded["scores"][selected_trader.id],
+            "follower": follower,
+            "following": following,
+            "positions": positions,
+            "events": events,
+            "trade_result": trade_result,
+        }
 
     async def process_demo_trade(
         self, db: Session, trader: Trader, trade_data: dict[str, Any]

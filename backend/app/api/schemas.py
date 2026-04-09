@@ -43,6 +43,17 @@ class DemoSeedRequest(BaseModel):
     create_user: bool = True
 
 
+class DemoBootstrapRequest(BaseModel):
+    user_address: str = "0xcopy-demo-user"
+    create_user: bool = True
+    trader_id: Optional[int] = Field(default=None, gt=0)
+    allocation_pct: float = Field(default=0.2, gt=0, le=1)
+    max_leverage: float = Field(default=3.0, gt=0)
+    max_position_pct: float = Field(default=0.1, gt=0, le=1)
+    risk_mode: RiskMode = RiskMode.BALANCED
+    create_trade: bool = True
+
+
 class DemoTradeRequest(BaseModel):
     trader_id: int = Field(gt=0)
     symbol: str = Field(default="BTC-PERP", min_length=1)

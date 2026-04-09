@@ -6,6 +6,7 @@ from typing import Optional
 from app.api.schemas import (
     CreateTraderRequest,
     CreateUserRequest,
+    DemoBootstrapRequest,
     DemoPriceUpdateRequest,
     DemoSeedRequest,
     DemoTradeRequest,
@@ -512,6 +513,51 @@ async def seed_demo_environment(
             for trader in result["traders"]
         ],
         "user": serialize_user(result["user"]) if result["user"] else None,
+    }
+
+
+@app.post("/api/v1/demo/bootstrap")
+async def bootstrap_demo_environment(
+    payload: DemoBootstrapRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        result = await demo_service.bootstrap_demo_workspace(
+            db,
+            user_address=payload.user_address,
+            create_user=payload.create_user,
+            trader_id=payload.trader_id,
+            allocation_pct=payload.allocation_pct,
+            max_leverage=payload.max_leverage,
+            max_position_pct=payload.max_position_pct,
+            risk_mode=risk_mode_value(payload.risk_mode) or "balanced",
+            create_trade=payload.create_trade,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    return {
+        "message": "Demo workspace ready",
+        "traders": [
+            serialize_trader(trader, score=result["seeded"]["scores"].get(trader.id))
+            for trader in result["seeded"]["traders"]
+        ],
+        "user": serialize_user(result["user"]),
+        "selected_trader": serialize_trader(
+            result["selected_trader"],
+            score=result["selected_trader_score"],
+        ),
+        "following": [
+            serialize_following(
+                follower,
+                db.query(Trader).filter(Trader.id == follower.trader_id).first(),
+                score=get_latest_trader_score(db, follower.trader_id),
+            )
+            for follower in result["following"]
+        ],
+        "positions": [serialize_position(position) for position in result["positions"]],
+        "events": [serialize_event(event) for event in result["events"]],
+        "trade_result": result["trade_result"],
     }
 
 
