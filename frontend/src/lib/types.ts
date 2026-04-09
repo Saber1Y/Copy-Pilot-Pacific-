@@ -119,3 +119,57 @@ export type UnfollowTraderPayload = {
   user_address: string;
   trader_id: number;
 };
+
+export type DemoSeedPayload = {
+  user_address: string;
+  create_user: boolean;
+};
+
+export type DemoSeedResponse = {
+  message: string;
+  traders: Trader[];
+  user: UserProfile | null;
+};
+
+export type DemoTradePayload = {
+  trader_id: number;
+  symbol: string;
+  side: "long" | "short";
+  size: number;
+  leverage: number;
+  entry_price: number;
+  trader_equity: number;
+};
+
+export type DemoTradeResponse = {
+  message: string;
+  trade: DemoTradePayload;
+  result: {
+    trader_id: number;
+    results: Array<{
+      user_id: number;
+      status: string;
+      reasons?: string[];
+      error?: string;
+    }>;
+  };
+};
+
+export type DemoPricePayload = {
+  user_address: string;
+  symbol?: string;
+  current_price: number;
+};
+
+export type DemoPriceResponse = {
+  message: string;
+  updates: Array<{
+    position_id: number;
+    current_price: number;
+    pnl: number;
+    pnl_pct: number;
+    actions_taken: string[];
+  }>;
+  positions: UserPosition[];
+  events: ActivityEvent[];
+};

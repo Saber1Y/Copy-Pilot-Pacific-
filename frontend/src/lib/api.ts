@@ -1,6 +1,12 @@
 import type {
   ActivityEvent,
   CreateUserPayload,
+  DemoPricePayload,
+  DemoPriceResponse,
+  DemoSeedPayload,
+  DemoSeedResponse,
+  DemoTradePayload,
+  DemoTradeResponse,
   FollowTraderPayload,
   FollowingTrader,
   SimulationResponse,
@@ -160,6 +166,27 @@ export async function simulateCopy(params: {
       cache: "no-store",
     },
   );
+}
+
+export async function seedDemoEnvironment(payload: DemoSeedPayload) {
+  return request<DemoSeedResponse>("/api/v1/demo/seed", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export async function triggerDemoTrade(payload: DemoTradePayload) {
+  return request<DemoTradeResponse>("/api/v1/demo/trade", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export async function updateDemoPrice(payload: DemoPricePayload) {
+  return request<DemoPriceResponse>("/api/v1/demo/price", {
+    method: "POST",
+    json: payload,
+  });
 }
 
 export { API_BASE_URL };
