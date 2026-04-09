@@ -36,3 +36,24 @@ class FollowTraderRequest(BaseModel):
 class UnfollowTraderRequest(BaseModel):
     user_address: str = Field(min_length=1)
     trader_id: int = Field(gt=0)
+
+
+class DemoSeedRequest(BaseModel):
+    user_address: str = "0xcopy-demo-user"
+    create_user: bool = True
+
+
+class DemoTradeRequest(BaseModel):
+    trader_id: int = Field(gt=0)
+    symbol: str = Field(default="BTC-PERP", min_length=1)
+    side: str = Field(default="long", pattern="^(long|short)$")
+    size: float = Field(default=12000.0, gt=0)
+    leverage: float = Field(default=8.0, gt=0)
+    entry_price: float = Field(default=50000.0, gt=0)
+    trader_equity: float = Field(default=100000.0, gt=0)
+
+
+class DemoPriceUpdateRequest(BaseModel):
+    user_address: str = Field(min_length=1)
+    symbol: Optional[str] = None
+    current_price: float = Field(gt=0)

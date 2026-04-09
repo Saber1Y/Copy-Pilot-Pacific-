@@ -102,9 +102,9 @@ class RiskEngine:
         sl_pct = self.DEFAULT_STOP_LOSS_PCT.get(risk_mode, 0.02)
 
         if side.lower() == "long":
-            return entry_price * (1 - sl_pct)
+            return round(entry_price * (1 - sl_pct), 6)
         else:
-            return entry_price * (1 + sl_pct)
+            return round(entry_price * (1 + sl_pct), 6)
 
     def calculate_take_profit(
         self, entry_price: float, side: str, risk_mode: str = "safe"
@@ -112,9 +112,9 @@ class RiskEngine:
         tp_pct = self.DEFAULT_TAKE_PROFIT_PCT.get(risk_mode, 0.06)
 
         if side.lower() == "long":
-            return entry_price * (1 + tp_pct)
+            return round(entry_price * (1 + tp_pct), 6)
         else:
-            return entry_price * (1 - tp_pct)
+            return round(entry_price * (1 - tp_pct), 6)
 
     def should_copy_trade(
         self,
