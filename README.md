@@ -46,12 +46,32 @@ npm run build:webpack
 
 Once the dashboard is open:
 
+1. Use `Demo Lab` -> `Launch instant demo`
+2. Confirm the seeded wallet is loaded inside `Workspace`
+3. Inspect the seeded follow relationship, copied position, and activity feed
+4. Use `Demo Lab` -> `Apply market move` to test live PnL updates and TP/SL closures
+
+If you want the manual flow instead:
+
 1. Use `Demo Lab` -> `Seed demo environment`
-2. Use `Workspace` to confirm the seeded wallet is loaded
-3. Use `Follow` to follow one of the seeded traders
-4. Use `Demo Lab` -> `Trigger demo trade`
-5. Inspect `Positions` and `Activity`
-6. Use `Demo Lab` -> `Apply market move` to test live PnL updates and TP/SL closures
+2. Use `Follow` to follow one of the seeded traders
+3. Use `Demo Lab` -> `Trigger demo trade`
+4. Inspect `Positions` and `Activity`
+5. Use `Demo Lab` -> `Apply market move`
+
+## Terminal Smoke Test
+
+Run inside the repo root after the backend is up:
+
+```bash
+./scripts/demo_smoke.sh
+```
+
+You can also target a different demo wallet:
+
+```bash
+./scripts/demo_smoke.sh 0xanother-demo-user
+```
 
 ## Useful API Endpoints
 
@@ -64,6 +84,7 @@ Once the dashboard is open:
 - `GET /api/v1/events/{user_address}`
 - `GET /api/v1/simulate`
 - `POST /api/v1/demo/seed`
+- `POST /api/v1/demo/bootstrap`
 - `POST /api/v1/demo/trade`
 - `POST /api/v1/demo/price`
 
