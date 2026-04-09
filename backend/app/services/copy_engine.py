@@ -1,10 +1,11 @@
-from typing import Dict, Any, Optional, List
+from typing import Any, Dict, Optional
+
 from sqlalchemy.orm import Session
-from app.models.models import User, Trader, Follower, Position, Event, TraderScore
+from datetime import datetime
+
+from app.models.models import Event, Follower, Position, Trader, TraderScore, User
 from app.services.pacifica import pacifica_client
 from app.services.risk_engine import risk_engine
-from app.services.scoring import trader_scoring
-from datetime import datetime
 
 
 class CopyEngine:
@@ -28,9 +29,13 @@ class CopyEngine:
 
         for follower_rel in followers:
             user = follower_rel.user
+            follow_risk_mode = follower_rel.risk_mode or user.risk_mode
 
             can_copy = risk_engine.should_copy_trade(
-                follower=user, trader=trader, trader_score=trader_score
+                follower=user,
+                trader=trader,
+                trader_score=trader_score,
+                risk_mode=follow_risk_mode,
             )
 
             if not can_copy["should_copy"]:
@@ -52,13 +57,18 @@ class CopyEngine:
             position_params = risk_engine.calculate_position_size(
                 follower=user,
                 trader_position_size=trade_data.get("size", 0),
-                trader_equity=trader.total_pnl,
+                trader_equity=self._resolve_trader_equity(trader, trade_data),
                 whale_leverage=trade_data.get("leverage", 1),
+                allocation_pct=follower_rel.allocation_pct,
+                risk_mode=follow_risk_mode,
+                max_position_pct=follower_rel.max_position_pct,
+                max_leverage=follower_rel.max_leverage,
             )
 
             try:
                 executed_order = await self._execute_copy_trade(
                     user=user,
+                    follower_rel=follower_rel,
                     trader=trader,
                     trade_data=trade_data,
                     position_params=position_params,
@@ -75,8 +85,8 @@ class CopyEngine:
                     copied_from_trader_id=trader.id,
                     original_size=position_params["original_size"],
                     original_leverage=position_params["original_leverage"],
-                    stop_loss=position_params.get("stop_loss"),
-                    take_profit=position_params.get("take_profit"),
+                    stop_loss=executed_order.get("stop_loss"),
+                    take_profit=executed_order.get("take_profit"),
                     status="open",
                 )
                 db.add(position)
@@ -115,24 +125,26 @@ class CopyEngine:
     async def _execute_copy_trade(
         self,
         user: User,
+        follower_rel: Follower,
         trader: Trader,
         trade_data: Dict[str, Any],
         position_params: Dict[str, Any],
     ) -> Dict[str, Any]:
         stop_loss = None
         take_profit = None
+        execution_risk_mode = follower_rel.risk_mode or user.risk_mode
 
         if user.auto_tp_sl:
             entry_price = trade_data.get("entry_price", 0)
             stop_loss = risk_engine.calculate_stop_loss(
                 entry_price=entry_price,
                 side=trade_data.get("side", "long"),
-                risk_mode=user.risk_mode,
+                risk_mode=execution_risk_mode,
             )
             take_profit = risk_engine.calculate_take_profit(
                 entry_price=entry_price,
                 side=trade_data.get("side", "long"),
-                risk_mode=user.risk_mode,
+                risk_mode=execution_risk_mode,
             )
 
         order_result = await pacifica_client.create_order_with_tp_sl(
@@ -251,9 +263,30 @@ class CopyEngine:
         metadata: Optional[str] = None,
     ) -> None:
         event = Event(
-            user_id=user_id, event_type=event_type, message=message, metadata=metadata
+            user_id=user_id,
+            event_type=event_type,
+            message=message,
+            event_metadata=metadata,
         )
         db.add(event)
+
+    def _resolve_trader_equity(self, trader: Trader, trade_data: Dict[str, Any]) -> float:
+        if trade_data.get("trader_equity") is not None:
+            return max(float(trade_data["trader_equity"]), 1.0)
+
+        if trade_data.get("account_equity") is not None:
+            return max(float(trade_data["account_equity"]), 1.0)
+
+        if trade_data.get("equity") is not None:
+            return max(float(trade_data["equity"]), 1.0)
+
+        position_size = abs(float(trade_data.get("size", 0) or 0))
+        leverage = max(float(trade_data.get("leverage", 1) or 1), 1.0)
+
+        if position_size > 0:
+            return max(position_size / leverage, 1.0)
+
+        return max(abs(float(trader.total_pnl or 0)), 1.0)
 
 
 copy_engine = CopyEngine()
