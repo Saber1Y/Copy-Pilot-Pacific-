@@ -131,6 +131,36 @@ export type DemoSeedResponse = {
   user: UserProfile | null;
 };
 
+export type DemoBootstrapPayload = {
+  user_address: string;
+  create_user: boolean;
+  trader_id?: number;
+  allocation_pct?: number;
+  max_leverage?: number;
+  max_position_pct?: number;
+  risk_mode?: RiskMode;
+  create_trade?: boolean;
+};
+
+export type DemoBootstrapResponse = {
+  message: string;
+  traders: Trader[];
+  user: UserProfile;
+  selected_trader: Trader;
+  following: FollowingTrader[];
+  positions: UserPosition[];
+  events: ActivityEvent[];
+  trade_result: {
+    trader_id: number;
+    results: Array<{
+      user_id: number;
+      status: string;
+      reasons?: string[];
+      error?: string;
+    }>;
+  } | null;
+};
+
 export type DemoTradePayload = {
   trader_id: number;
   symbol: string;

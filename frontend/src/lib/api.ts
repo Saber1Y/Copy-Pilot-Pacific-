@@ -1,6 +1,8 @@
 import type {
   ActivityEvent,
   CreateUserPayload,
+  DemoBootstrapPayload,
+  DemoBootstrapResponse,
   DemoPricePayload,
   DemoPriceResponse,
   DemoSeedPayload,
@@ -170,6 +172,13 @@ export async function simulateCopy(params: {
 
 export async function seedDemoEnvironment(payload: DemoSeedPayload) {
   return request<DemoSeedResponse>("/api/v1/demo/seed", {
+    method: "POST",
+    json: payload,
+  });
+}
+
+export async function bootstrapDemoEnvironment(payload: DemoBootstrapPayload) {
+  return request<DemoBootstrapResponse>("/api/v1/demo/bootstrap", {
     method: "POST",
     json: payload,
   });
