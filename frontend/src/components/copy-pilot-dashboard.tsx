@@ -18,8 +18,11 @@ import {
   getTraders,
   getUser,
   scoreTrader,
+  seedDemoEnvironment,
   simulateCopy,
+  triggerDemoTrade,
   unfollowTrader,
+  updateDemoPrice,
   updateUserSettings,
 } from "@/lib/api";
 import type {
@@ -153,6 +156,23 @@ export function CopyPilotDashboard() {
     maxPositionPct: "0.10",
     riskMode: "safe" as RiskMode,
   });
+  const [demoSeedForm, setDemoSeedForm] = useState({
+    userAddress: defaultUserAddress,
+    createUser: true,
+  });
+  const [demoTradeForm, setDemoTradeForm] = useState({
+    traderId: "",
+    symbol: "BTC-PERP",
+    side: "long" as "long" | "short",
+    size: "12000",
+    leverage: "8",
+    entryPrice: "50000",
+    traderEquity: "100000",
+  });
+  const [demoPriceForm, setDemoPriceForm] = useState({
+    symbol: "BTC-PERP",
+    currentPrice: "55000",
+  });
   const [settingsForm, setSettingsForm] = useState({
     riskMode: "balanced" as RiskMode,
     maxLeverage: "5",
@@ -175,13 +195,24 @@ export function CopyPilotDashboard() {
   async function refreshTraders() {
     const nextTraders = await getTraders();
     setTraders(nextTraders);
+    const fallbackTraderId = nextTraders[0] ? String(nextTraders[0].id) : "";
 
-    if (!followForm.traderId && nextTraders[0]) {
-      setFollowForm((current) => ({
-        ...current,
-        traderId: String(nextTraders[0].id),
-      }));
-    }
+    setFollowForm((current) => ({
+      ...current,
+      traderId:
+        current.traderId &&
+        nextTraders.some((trader) => String(trader.id) === current.traderId)
+          ? current.traderId
+          : fallbackTraderId,
+    }));
+    setDemoTradeForm((current) => ({
+      ...current,
+      traderId:
+        current.traderId &&
+        nextTraders.some((trader) => String(trader.id) === current.traderId)
+          ? current.traderId
+          : fallbackTraderId,
+    }));
   }
 
   async function hydrateWorkspace(address: string) {
@@ -327,6 +358,107 @@ export function CopyPilotDashboard() {
     setFeedback("success", "Trader score refreshed from the backend.");
   }
 
+  async function handleSeedDemoEnvironment() {
+    const normalizedAddress = normalizeAddress(
+      demoSeedForm.userAddress || createUserForm.address || defaultUserAddress,
+    );
+
+    const result = await seedDemoEnvironment({
+      user_address: normalizedAddress,
+      create_user: demoSeedForm.createUser,
+    });
+
+    await refreshTraders();
+
+    setCreateUserForm((current) => ({
+      ...current,
+      address: normalizedAddress,
+    }));
+    setWorkspaceAddress(normalizedAddress);
+    setDemoSeedForm((current) => ({
+      ...current,
+      userAddress: normalizedAddress,
+    }));
+
+    if (result.user) {
+      await hydrateWorkspace(result.user.address);
+    }
+
+    setFeedback(
+      "success",
+      "Demo traders are loaded. Follow one, then trigger a demo trade below.",
+    );
+  }
+
+  async function handleTriggerDemoTrade() {
+    if (!demoTradeForm.traderId) {
+      setFeedback("error", "Seed demo traders before triggering a demo trade.");
+      return;
+    }
+
+    const result = await triggerDemoTrade({
+      trader_id: Number(demoTradeForm.traderId),
+      symbol: demoTradeForm.symbol,
+      side: demoTradeForm.side,
+      size: Number(demoTradeForm.size),
+      leverage: Number(demoTradeForm.leverage),
+      entry_price: Number(demoTradeForm.entryPrice),
+      trader_equity: Number(demoTradeForm.traderEquity),
+    });
+
+    const copiedCount = result.result.results.filter(
+      (entry) => entry.status === "copied",
+    ).length;
+    const normalizedAddress = normalizeAddress(activeUserAddress || workspaceAddress);
+
+    if (normalizedAddress) {
+      await hydrateWorkspace(normalizedAddress);
+    }
+
+    if (copiedCount === 0) {
+      setFeedback(
+        "info",
+        "Demo trade ran, but no copied positions were created yet. Follow a trader first.",
+      );
+      return;
+    }
+
+    setFeedback(
+      "success",
+      `Demo trade processed and copied into ${copiedCount} follower workspace(s).`,
+    );
+  }
+
+  async function handleUpdateDemoMarket() {
+    const normalizedAddress = normalizeAddress(activeUserAddress || workspaceAddress);
+
+    if (!normalizedAddress) {
+      setFeedback("error", "Load a workspace before updating demo prices.");
+      return;
+    }
+
+    const result = await updateDemoPrice({
+      user_address: normalizedAddress,
+      symbol: demoPriceForm.symbol || undefined,
+      current_price: Number(demoPriceForm.currentPrice),
+    });
+
+    setPositions(result.positions);
+    setEvents(result.events);
+
+    const actionCount = result.updates.reduce(
+      (count, update) => count + update.actions_taken.length,
+      0,
+    );
+
+    setFeedback(
+      actionCount > 0 ? "success" : "info",
+      actionCount > 0
+        ? "Market move applied and at least one position hit a TP/SL action."
+        : "Market move applied. Positions and events refreshed.",
+    );
+  }
+
   const initializeDashboard = useEffectEvent(async () => {
     await refreshTraders();
     await runSimulation();
@@ -404,6 +536,261 @@ export function CopyPilotDashboard() {
           </div>
         ) : null}
 
+        <SectionFrame
+          eyebrow="Demo Lab"
+          title="Seed the environment and drive live test flows"
+          description="Use these controls to populate traders, create a demo workspace, trigger copied trades, and move market prices so positions and events update in real time."
+        >
+          <div className="grid gap-6 xl:grid-cols-3">
+            <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-4">
+              <h3 className="text-base font-semibold text-slate-950">
+                1. Seed demo data
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                Load three ranked traders plus an optional workspace so the
+                dashboard is immediately testable.
+              </p>
+              <div className="mt-4 space-y-3">
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Demo workspace address
+                  <input
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoSeedForm((current) => ({
+                        ...current,
+                        userAddress: event.target.value,
+                      }))
+                    }
+                    value={demoSeedForm.userAddress}
+                  />
+                </label>
+                <label className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 text-sm font-medium text-slate-700">
+                  <input
+                    checked={demoSeedForm.createUser}
+                    className="h-4 w-4 rounded border-slate-300"
+                    onChange={(event) =>
+                      setDemoSeedForm((current) => ({
+                        ...current,
+                        createUser: event.target.checked,
+                      }))
+                    }
+                    type="checkbox"
+                  />
+                  Create or update the demo workspace
+                </label>
+                <button
+                  className="w-full rounded-full bg-cyan-500 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-cyan-400"
+                  onClick={() =>
+                    startTransition(() => {
+                      void handleSeedDemoEnvironment().catch((error: unknown) => {
+                        setFeedback(
+                          "error",
+                          error instanceof Error
+                            ? error.message
+                            : "Could not seed demo data.",
+                        );
+                      });
+                    })
+                  }
+                  type="button"
+                >
+                  Seed demo environment
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-4">
+              <h3 className="text-base font-semibold text-slate-950">
+                2. Trigger a copied trade
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                After following a trader, run a demo trade to create copied
+                positions and activity events.
+              </p>
+              <div className="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-1">
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Trader
+                  <select
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoTradeForm((current) => ({
+                        ...current,
+                        traderId: event.target.value,
+                      }))
+                    }
+                    value={demoTradeForm.traderId}
+                  >
+                    {traderOptions.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Symbol
+                  <input
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoTradeForm((current) => ({
+                        ...current,
+                        symbol: event.target.value,
+                      }))
+                    }
+                    value={demoTradeForm.symbol}
+                  />
+                </label>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-2 text-sm font-medium text-slate-700">
+                    Side
+                    <select
+                      className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                      onChange={(event) =>
+                        setDemoTradeForm((current) => ({
+                          ...current,
+                          side: event.target.value as "long" | "short",
+                        }))
+                      }
+                      value={demoTradeForm.side}
+                    >
+                      <option value="long">Long</option>
+                      <option value="short">Short</option>
+                    </select>
+                  </label>
+                  <label className="space-y-2 text-sm font-medium text-slate-700">
+                    Leverage
+                    <input
+                      className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                      onChange={(event) =>
+                        setDemoTradeForm((current) => ({
+                          ...current,
+                          leverage: event.target.value,
+                        }))
+                      }
+                      value={demoTradeForm.leverage}
+                    />
+                  </label>
+                </div>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="space-y-2 text-sm font-medium text-slate-700">
+                    Size
+                    <input
+                      className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                      onChange={(event) =>
+                        setDemoTradeForm((current) => ({
+                          ...current,
+                          size: event.target.value,
+                        }))
+                      }
+                      value={demoTradeForm.size}
+                    />
+                  </label>
+                  <label className="space-y-2 text-sm font-medium text-slate-700">
+                    Entry price
+                    <input
+                      className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                      onChange={(event) =>
+                        setDemoTradeForm((current) => ({
+                          ...current,
+                          entryPrice: event.target.value,
+                        }))
+                      }
+                      value={demoTradeForm.entryPrice}
+                    />
+                  </label>
+                </div>
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Trader equity
+                  <input
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoTradeForm((current) => ({
+                        ...current,
+                        traderEquity: event.target.value,
+                      }))
+                    }
+                    value={demoTradeForm.traderEquity}
+                  />
+                </label>
+                <button
+                  className="w-full rounded-full bg-slate-950 px-5 py-3 text-sm font-semibold text-white transition hover:bg-slate-800"
+                  onClick={() =>
+                    startTransition(() => {
+                      void handleTriggerDemoTrade().catch((error: unknown) => {
+                        setFeedback(
+                          "error",
+                          error instanceof Error
+                            ? error.message
+                            : "Could not trigger demo trade.",
+                        );
+                      });
+                    })
+                  }
+                  type="button"
+                >
+                  Trigger demo trade
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-[1.5rem] border border-slate-200 bg-slate-50/80 p-4">
+              <h3 className="text-base font-semibold text-slate-950">
+                3. Move the market
+              </h3>
+              <p className="mt-2 text-sm leading-6 text-slate-600">
+                Push price up or down to test live PnL updates and TP/SL event
+                handling on open positions.
+              </p>
+              <div className="mt-4 space-y-3">
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Symbol
+                  <input
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoPriceForm((current) => ({
+                        ...current,
+                        symbol: event.target.value,
+                      }))
+                    }
+                    value={demoPriceForm.symbol}
+                  />
+                </label>
+                <label className="space-y-2 text-sm font-medium text-slate-700">
+                  Current market price
+                  <input
+                    className="w-full rounded-2xl border border-slate-200 bg-white px-4 py-3 outline-none transition focus:border-cyan-400"
+                    onChange={(event) =>
+                      setDemoPriceForm((current) => ({
+                        ...current,
+                        currentPrice: event.target.value,
+                      }))
+                    }
+                    value={demoPriceForm.currentPrice}
+                  />
+                </label>
+                <button
+                  className="w-full rounded-full bg-amber-300 px-5 py-3 text-sm font-semibold text-slate-950 transition hover:bg-amber-200"
+                  onClick={() =>
+                    startTransition(() => {
+                      void handleUpdateDemoMarket().catch((error: unknown) => {
+                        setFeedback(
+                          "error",
+                          error instanceof Error
+                            ? error.message
+                            : "Could not update demo price.",
+                        );
+                      });
+                    })
+                  }
+                  type="button"
+                >
+                  Apply market move
+                </button>
+              </div>
+            </div>
+          </div>
+        </SectionFrame>
+
         <div className="grid gap-6 xl:grid-cols-[1.05fr_0.95fr]">
           <SectionFrame
             eyebrow="Traders"
@@ -413,7 +800,8 @@ export function CopyPilotDashboard() {
             <div className="space-y-4">
               {traders.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-slate-300 px-4 py-8 text-center text-sm text-slate-500">
-                  No traders yet. Add some through the backend or seed script.
+                  No traders yet. Use the Demo Lab above to seed a full local
+                  environment in one click.
                 </div>
               ) : (
                 traders.map((trader) => (
