@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useMemo, useState, useTransition } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useMemo,
+  useState,
+  useTransition,
+} from "react";
 
 import {
   API_BASE_URL,
@@ -321,24 +327,28 @@ export function CopyPilotDashboard() {
     setFeedback("success", "Trader score refreshed from the backend.");
   }
 
+  const initializeDashboard = useEffectEvent(async () => {
+    await refreshTraders();
+    await runSimulation();
+
+    try {
+      await hydrateWorkspace(defaultUserAddress);
+    } catch {
+      setFeedback(
+        "info",
+        "No demo user found yet. Create one below to unlock the workspace.",
+      );
+    }
+  });
+
   useEffect(() => {
     startTransition(() => {
-      void refreshTraders().catch((error: unknown) => {
+      void initializeDashboard().catch((error: unknown) => {
         setFeedback(
           "error",
-          error instanceof Error ? error.message : "Could not load traders.",
-        );
-      });
-      void runSimulation().catch((error: unknown) => {
-        setFeedback(
-          "error",
-          error instanceof Error ? error.message : "Could not run simulation.",
-        );
-      });
-      void hydrateWorkspace(defaultUserAddress).catch(() => {
-        setFeedback(
-          "info",
-          "No demo user found yet. Create one below to unlock the workspace.",
+          error instanceof Error
+            ? error.message
+            : "Could not initialize the dashboard.",
         );
       });
     });
