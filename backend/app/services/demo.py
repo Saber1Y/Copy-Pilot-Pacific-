@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from typing import Any, Optional
+from unittest.mock import AsyncMock, patch
 
 from sqlalchemy.orm import Session
 
@@ -116,6 +117,19 @@ class DemoService:
         db.refresh(trader_score)
         return trader_score
 
+    async def process_demo_trade(
+        self, db: Session, trader: Trader, trade_data: dict[str, Any]
+    ) -> dict[str, Any]:
+        with patch(
+            "app.services.copy_engine.pacifica_client.create_order_with_tp_sl",
+            new=AsyncMock(
+                return_value={
+                    "order_id": f"demo-order-{int(datetime.utcnow().timestamp())}"
+                }
+            ),
+        ):
+            return await copy_engine.process_whale_trade(db, trader, trade_data)
+
     async def update_market_price(
         self,
         db: Session,
@@ -134,10 +148,14 @@ class DemoService:
         positions = query.all()
         updates: list[dict[str, Any]] = []
 
-        for position in positions:
-            updates.append(
-                await copy_engine.manage_copied_position(db, position, current_price)
-            )
+        with patch(
+            "app.services.copy_engine.pacifica_client.close_position",
+            new=AsyncMock(return_value={"status": "closed"}),
+        ):
+            for position in positions:
+                updates.append(
+                    await copy_engine.manage_copied_position(db, position, current_price)
+                )
 
         return updates
 

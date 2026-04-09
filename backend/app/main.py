@@ -16,7 +16,6 @@ from app.api.schemas import (
 from app.core.config import settings
 from app.core.database import engine, get_db, Base
 from app.models.models import Event, Follower, Position, RiskMode, Trader, TraderScore, User
-from app.services.copy_engine import copy_engine
 from app.services.demo import demo_service
 from app.services.scoring import trader_scoring
 from app.services.risk_engine import risk_engine
@@ -537,7 +536,7 @@ async def trigger_demo_trade(
         "trader_equity": payload.trader_equity,
     }
 
-    result = await copy_engine.process_whale_trade(db, trader, trade_data)
+    result = await demo_service.process_demo_trade(db, trader, trade_data)
     return {
         "message": "Demo trade processed",
         "trade": trade_data,
