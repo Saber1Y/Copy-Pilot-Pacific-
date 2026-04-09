@@ -173,6 +173,81 @@ class BackendReadinessTests(unittest.TestCase):
         finally:
             db.close()
 
+    def test_demo_seed_endpoint_populates_traders_and_user(self):
+        response = self.client.post(
+            "/api/v1/demo/seed",
+            json={"user_address": "0xdemo-seed-user", "create_user": True},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+
+        self.assertEqual(payload["message"], "Demo data ready")
+        self.assertEqual(len(payload["traders"]), 3)
+        self.assertEqual(payload["user"]["address"], "0xdemo-seed-user")
+
+    def test_demo_trade_and_price_update_flow(self):
+        seed_response = self.client.post(
+            "/api/v1/demo/seed",
+            json={"user_address": "0xdemo-flow-user", "create_user": True},
+        )
+        self.assertEqual(seed_response.status_code, 200)
+
+        trader_id = seed_response.json()["traders"][0]["id"]
+
+        follow_response = self.client.post(
+            "/api/v1/follow",
+            json={
+                "user_address": "0xdemo-flow-user",
+                "trader_id": trader_id,
+                "allocation_pct": 0.2,
+                "max_leverage": 3,
+                "max_position_pct": 0.1,
+                "risk_mode": "balanced",
+            },
+        )
+        self.assertEqual(follow_response.status_code, 200)
+
+        with patch(
+            "app.services.copy_engine.pacifica_client.create_order_with_tp_sl",
+            new=AsyncMock(return_value={"order_id": "demo_order_1"}),
+        ):
+            trade_response = self.client.post(
+                "/api/v1/demo/trade",
+                json={
+                    "trader_id": trader_id,
+                    "symbol": "BTC-PERP",
+                    "side": "long",
+                    "size": 10000,
+                    "leverage": 8,
+                    "entry_price": 50000,
+                    "trader_equity": 100000,
+                },
+            )
+
+        self.assertEqual(trade_response.status_code, 200)
+        self.assertEqual(
+            trade_response.json()["result"]["results"][0]["status"],
+            "copied",
+        )
+
+        with patch(
+            "app.services.copy_engine.pacifica_client.close_position",
+            new=AsyncMock(return_value={"status": "closed"}),
+        ):
+            price_response = self.client.post(
+                "/api/v1/demo/price",
+                json={
+                    "user_address": "0xdemo-flow-user",
+                    "symbol": "BTC-PERP",
+                    "current_price": 55000,
+                },
+            )
+
+        self.assertEqual(price_response.status_code, 200)
+        self.assertGreaterEqual(len(price_response.json()["updates"]), 1)
+        self.assertEqual(len(price_response.json()["positions"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
