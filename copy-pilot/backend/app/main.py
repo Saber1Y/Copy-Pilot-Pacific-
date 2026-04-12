@@ -6,6 +6,10 @@ from typing import Optional
 from app.api.schemas import (
     CreateTraderRequest,
     CreateUserRequest,
+    DemoBootstrapRequest,
+    DemoPriceUpdateRequest,
+    DemoSeedRequest,
+    DemoTradeRequest,
     FollowTraderRequest,
     UnfollowTraderRequest,
     UpdateUserSettingsRequest,
@@ -13,6 +17,7 @@ from app.api.schemas import (
 from app.core.config import settings
 from app.core.database import engine, get_db, Base
 from app.models.models import Event, Follower, Position, RiskMode, Trader, TraderScore, User
+from app.services.demo import demo_service
 from app.services.scoring import trader_scoring
 from app.services.risk_engine import risk_engine
 
@@ -131,6 +136,16 @@ def serialize_following(
         "risk_mode": follower.risk_mode,
         "score": score.total_score if score else 0,
         "is_active": follower.is_active,
+    }
+
+
+def serialize_event(event: Event) -> dict:
+    return {
+        "id": event.id,
+        "type": event.event_type,
+        "message": event.message,
+        "metadata": event.event_metadata,
+        "created_at": event.created_at.isoformat() if event.created_at else None,
     }
 
 
@@ -431,16 +446,7 @@ async def get_events(user_address: str, limit: int = 50, db: Session = Depends(g
     )
 
     return {
-        "events": [
-            {
-                "id": e.id,
-                "type": e.event_type,
-                "message": e.message,
-                "metadata": e.event_metadata,
-                "created_at": e.created_at.isoformat() if e.created_at else None,
-            }
-            for e in events
-        ]
+        "events": [serialize_event(event) for event in events]
     }
 
 
@@ -486,6 +492,138 @@ async def simulate_copy(
         "allocation_pct": allocation_pct,
         "risk_mode": resolved_risk_mode,
         "result": result,
+    }
+
+
+@app.post("/api/v1/demo/seed")
+async def seed_demo_environment(
+    payload: DemoSeedRequest,
+    db: Session = Depends(get_db),
+):
+    result = demo_service.seed_demo_data(
+        db,
+        user_address=payload.user_address,
+        create_user=payload.create_user,
+    )
+
+    return {
+        "message": "Demo data ready",
+        "traders": [
+            serialize_trader(trader, score=result["scores"].get(trader.id))
+            for trader in result["traders"]
+        ],
+        "user": serialize_user(result["user"]) if result["user"] else None,
+    }
+
+
+@app.post("/api/v1/demo/bootstrap")
+async def bootstrap_demo_environment(
+    payload: DemoBootstrapRequest,
+    db: Session = Depends(get_db),
+):
+    try:
+        result = await demo_service.bootstrap_demo_workspace(
+            db,
+            user_address=payload.user_address,
+            create_user=payload.create_user,
+            trader_id=payload.trader_id,
+            allocation_pct=payload.allocation_pct,
+            max_leverage=payload.max_leverage,
+            max_position_pct=payload.max_position_pct,
+            risk_mode=risk_mode_value(payload.risk_mode) or "balanced",
+            create_trade=payload.create_trade,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+
+    return {
+        "message": "Demo workspace ready",
+        "traders": [
+            serialize_trader(trader, score=result["seeded"]["scores"].get(trader.id))
+            for trader in result["seeded"]["traders"]
+        ],
+        "user": serialize_user(result["user"]),
+        "selected_trader": serialize_trader(
+            result["selected_trader"],
+            score=result["selected_trader_score"],
+        ),
+        "following": [
+            serialize_following(
+                follower,
+                db.query(Trader).filter(Trader.id == follower.trader_id).first(),
+                score=get_latest_trader_score(db, follower.trader_id),
+            )
+            for follower in result["following"]
+        ],
+        "positions": [serialize_position(position) for position in result["positions"]],
+        "events": [serialize_event(event) for event in result["events"]],
+        "trade_result": result["trade_result"],
+    }
+
+
+@app.post("/api/v1/demo/trade")
+async def trigger_demo_trade(
+    payload: DemoTradeRequest,
+    db: Session = Depends(get_db),
+):
+    trader = db.query(Trader).filter(Trader.id == payload.trader_id).first()
+    if not trader:
+        raise HTTPException(status_code=404, detail="Trader not found")
+
+    if get_latest_trader_score(db, trader.id) is None:
+        demo_service.ensure_trader_score(db, trader)
+
+    trade_data = {
+        "symbol": payload.symbol,
+        "side": payload.side,
+        "size": payload.size,
+        "leverage": payload.leverage,
+        "entry_price": payload.entry_price,
+        "trader_equity": payload.trader_equity,
+    }
+
+    result = await demo_service.process_demo_trade(db, trader, trade_data)
+    return {
+        "message": "Demo trade processed",
+        "trade": trade_data,
+        "result": result,
+    }
+
+
+@app.post("/api/v1/demo/price")
+async def update_demo_price(
+    payload: DemoPriceUpdateRequest,
+    db: Session = Depends(get_db),
+):
+    user = db.query(User).filter(User.address == payload.user_address).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    updates = await demo_service.update_market_price(
+        db,
+        user=user,
+        current_price=payload.current_price,
+        symbol=payload.symbol,
+    )
+
+    positions = (
+        db.query(Position)
+        .filter(Position.user_id == user.id, Position.status == "open")
+        .all()
+    )
+    events = (
+        db.query(Event)
+        .filter(Event.user_id == user.id)
+        .order_by(Event.created_at.desc())
+        .limit(10)
+        .all()
+    )
+
+    return {
+        "message": "Demo market price updated",
+        "updates": updates,
+        "positions": [serialize_position(position) for position in positions],
+        "events": [serialize_event(event) for event in events],
     }
 
 
